@@ -217,7 +217,40 @@ function relayHostOf(endpoint) {
 // --------------------------------------------------------- (a) config template
 
 const SECRET_ENV_KEY_RE = /key|token|secret|password|passwd|credential|cookie|auth|bearer/i;
-const SECRET_ENV_VALUE_RE = /(sk-|monid_|ghp_|github_pat_|AIza)/;
+const SECRET_ENV_VALUE_RE = /(sk-|monid_|ghp_|github_pat_|AIza|Bearer\s+[A-Za-z0-9._-]{12,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.)/;
+const SAFE_CONFIG_KEYS = new Set([
+  'thinkingOptionId',
+  'thinkingOptions',
+  'modeId',
+  'additionalModels',
+  'models',
+  'injectIntoAgents',
+  'enableTerminalAgentHooks',
+  'agentProfiles',
+]);
+
+function scrubSecretsDeep(node, pathPrefix, cleanedList, paseoHome) {
+  if (typeof node === 'string') return depaseoHomePath(node, paseoHome);
+  if (Array.isArray(node)) return node.map((item, idx) => scrubSecretsDeep(item, `${pathPrefix}[${idx}]`, cleanedList, paseoHome));
+  if (node && typeof node === 'object') {
+    const out = {};
+    for (const [key, value] of Object.entries(node)) {
+      const fullKey = pathPrefix ? `${pathPrefix}.${key}` : key;
+      const asText = typeof value === 'string' ? value : '';
+      if (!SAFE_CONFIG_KEYS.has(key) && SECRET_ENV_KEY_RE.test(key)) {
+        cleanedList.push(fullKey);
+        continue;
+      }
+      if (typeof value === 'string' && SECRET_ENV_VALUE_RE.test(asText)) {
+        cleanedList.push(fullKey);
+        continue;
+      }
+      out[key] = scrubSecretsDeep(value, fullKey, cleanedList, paseoHome);
+    }
+    return out;
+  }
+  return node;
+}
 
 function buildConfigTemplate(liveConfig, paseoHome, existingTemplate) {
   const notes = [];
@@ -237,6 +270,10 @@ function buildConfigTemplate(liveConfig, paseoHome, existingTemplate) {
   const cleanedEnv = [];
   for (const [id, raw] of Object.entries(liveConfig?.agents?.providers || {})) {
     if (!raw || typeof raw !== 'object') continue;
+    if (id === 'omp') {
+      droppedProviders.push(id);
+      continue;
+    }
     const copy = { ...raw };
 
     if (raw.env && typeof raw.env === 'object') {
@@ -261,8 +298,8 @@ function buildConfigTemplate(liveConfig, paseoHome, existingTemplate) {
       delete copy.command;
     }
 
-    // Everything else (model base urls, descriptions, ...) still gets tokenised.
-    const sanitized = depaseoDeep(copy, paseoHome);
+    // Everything else (headers, extra fields, model base urls, ...) gets secret-scrubbed and tokenised.
+    const sanitized = scrubSecretsDeep(copy, id, cleanedEnv, paseoHome);
     if (isMachineLocal(JSON.stringify(sanitized), paseoHome)) {
       droppedProviders.push(id);
       continue;
@@ -274,7 +311,11 @@ function buildConfigTemplate(liveConfig, paseoHome, existingTemplate) {
   if (liveConfig && 'pluginsEnabled' in liveConfig) out.pluginsEnabled = liveConfig.pluginsEnabled;
   const daemon = {};
   for (const key of ['mcp', 'tools', 'enableTerminalAgentHooks', 'agentProfiles']) {
-    if (liveConfig?.daemon && key in liveConfig.daemon) daemon[key] = depaseoDeep(liveConfig.daemon[key], paseoHome);
+    if (liveConfig?.daemon && key in liveConfig.daemon) {
+      daemon[key] = key === 'mcp'
+        ? scrubSecretsDeep(liveConfig.daemon[key], 'daemon.mcp', cleanedEnv, paseoHome)
+        : depaseoDeep(liveConfig.daemon[key], paseoHome);
+    }
   }
   if (Object.keys(daemon).length) out.daemon = daemon;
   out.agents = { providers };
@@ -623,19 +664,18 @@ async function runGitPhase(opts, areas) {
   }
   if (!status.stdout.trim()) {
     console.log('git: nothing to commit (working tree clean)');
-    return 0;
+  } else {
+    const message = opts.message || `chore(backup): sync Paseo harness (${[...new Set(areas)].slice(0, 6).join(', ') || 'config'})`;
+    const commit = await git(['commit', '-m', message]);
+    if (commit.code !== 0) {
+      console.error(`x git commit failed: ${(commit.stderr || commit.stdout).trim()}`);
+      return 1;
+    }
+    console.log(`committed: ${message}`);
   }
-
-  const message = opts.message || `chore(backup): sync Paseo harness (${[...new Set(areas)].slice(0, 6).join(', ') || 'config'})`;
-  const commit = await git(['commit', '-m', message]);
-  if (commit.code !== 0) {
-    console.error(`x git commit failed: ${(commit.stderr || commit.stdout).trim()}`);
-    return 1;
-  }
-  console.log(`committed: ${message}`);
 
   if (!opts.push) {
-    console.log('git: commit-only run, push skipped');
+    if (status.stdout.trim()) console.log('git: commit-only run, push skipped');
     return 0;
   }
 
@@ -796,10 +836,18 @@ async function main(opts) {
   if (pluginFileChanges) areas.push(`plugins/${syncIds.join(',plugins/')}`);
   console.log(`- local plugins: ${syncIds.length} active [${syncIds.join(', ')}]; ${configuredLocal.length} referenced by config.plugins`);
 
-  // (d) runtime wrappers (additive: never delete sibling wrappers)
+  // (d) runtime wrappers (only sync tracked runtime dirs so internal Paseo runtime folders like 'opencode' are never swept in)
+  const repoRuntimeRoot = path.join(HARNESS_ROOT, 'runtime');
+  const trackedRuntimeNames = new Set(
+    exists(repoRuntimeRoot)
+      ? fs.readdirSync(repoRuntimeRoot, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+      : [],
+  );
   const runtimeRoot = path.join(opts.paseoHome, 'runtime');
   const runtimeDirs = exists(runtimeRoot)
-    ? fs.readdirSync(runtimeRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !RUNTIME_SKIP_DIRS.has(entry.name))
+    ? fs
+        .readdirSync(runtimeRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && trackedRuntimeNames.has(entry.name) && !RUNTIME_SKIP_DIRS.has(entry.name))
     : [];
   let runtimeChanges = 0;
   for (const dir of runtimeDirs) {
