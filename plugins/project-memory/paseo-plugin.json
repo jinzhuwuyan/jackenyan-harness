@@ -1,0 +1,14 @@
+{
+  "id": "project-memory",
+  "name": "Project memory",
+  "description": "Decisions and small memories shared by every agent in a project",
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/panel-side.png",
+    "assets/panel-tab.png",
+    "assets/settings.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.17.4"
+  }
+}

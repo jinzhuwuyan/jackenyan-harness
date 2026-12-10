@@ -2,6 +2,9 @@
 .SYNOPSIS
   All-in-one idempotent bootstrapper for the Paseo multi-agent harness.
   Safe to run on a fresh Windows machine or re-run after Paseo upgrades.
+  Local plugins are discovered dynamically from plugins/*/paseo-plugin.json and
+  registry plugins from managed-plugins.json (both written by scripts/sync-harness.mjs),
+  so a backup taken on one machine restores completely on another.
 
 .EXAMPLE
   .\bootstrap.ps1 -DryRun
@@ -123,6 +126,134 @@ function Invoke-Checked {
   } finally {
     if ($WorkingDirectory) { Pop-Location }
   }
+}
+
+# ---- dynamic plugin sync helpers -------------------------------------------------
+# Never shipped into ~/.paseo: per-machine junk, logs, backups and local secrets.
+$PluginSkipFileNames = @(".DS_Store", "Thumbs.db")
+$PluginSkipFileGlobs = @("*.log", "*.bak*", ".env*")
+$PluginSkipDirNames = @("node_modules", ".git")
+
+function Test-PluginSkipName([string]$Name) {
+  if ($PluginSkipFileNames -contains $Name) { return $true }
+  foreach ($glob in $PluginSkipFileGlobs) {
+    if ($Name -like $glob) { return $true }
+  }
+  return $false
+}
+
+function Get-HarnessLocalPluginIds {
+  $pluginsRoot = Join-Path $HarnessRoot "plugins"
+  $found = New-Object System.Collections.Generic.List[string]
+  if (Test-Path -LiteralPath $pluginsRoot) {
+    foreach ($dir in @(Get-ChildItem -LiteralPath $pluginsRoot -Directory -Force -ErrorAction SilentlyContinue)) {
+      if (Test-Path -LiteralPath (Join-Path $dir.FullName "paseo-plugin.json")) {
+        $found.Add($dir.Name)
+      }
+    }
+  }
+  $arr = [string[]]$found.ToArray()
+  [array]::Sort($arr, [System.StringComparer]::Ordinal)
+  return $arr
+}
+
+function Copy-PluginTree {
+  param(
+    [Parameter(Mandatory = $true)][string]$Source,
+    [Parameter(Mandatory = $true)][string]$Destination
+  )
+  New-Item -ItemType Directory -Force -Path $Destination | Out-Null
+  foreach ($dir in @(Get-ChildItem -LiteralPath $Source -Directory -Force -ErrorAction SilentlyContinue)) {
+    if (($PluginSkipDirNames -contains $dir.Name) -or (Test-PluginSkipName $dir.Name)) { continue }
+    Copy-PluginTree -Source $dir.FullName -Destination (Join-Path $Destination $dir.Name)
+  }
+  foreach ($file in @(Get-ChildItem -LiteralPath $Source -File -Force -ErrorAction SilentlyContinue)) {
+    if (Test-PluginSkipName $file.Name) { continue }
+    Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $Destination $file.Name) -Force
+  }
+}
+
+function Test-PackageHasScript {
+  param(
+    [Parameter(Mandatory = $true)][string]$PackageJsonPath,
+    [Parameter(Mandatory = $true)][string]$ScriptName
+  )
+  if (-not (Test-Path -LiteralPath $PackageJsonPath)) { return $false }
+  try {
+    $pkg = ([System.IO.File]::ReadAllText($PackageJsonPath, $Utf8NoBom) | ConvertFrom-Json)
+  } catch {
+    Write-Warn "Cannot parse package.json (invalid JSON), treating scripts as absent: $PackageJsonPath"
+    return $false
+  }
+  if ($null -eq $pkg) { return $false }
+  $scriptsProp = $pkg.PSObject.Properties["scripts"]
+  if ($null -eq $scriptsProp -or $null -eq $scriptsProp.Value) { return $false }
+  return ($null -ne $scriptsProp.Value.PSObject.Properties[$ScriptName])
+}
+
+function Get-InstalledPluginStatusMap {
+  $map = @{}
+  $lines = @()
+  try { $lines = @(& paseo plugin ls 2>$null) } catch { $lines = @() }
+  foreach ($line in $lines) {
+    if ($line -match '^\s*([a-z0-9][a-z0-9._-]*)\s+(running|stopped|disabled|failed|loading|error)\s+') {
+      $map[$Matches[1]] = $Matches[2]
+    }
+  }
+  return $map
+}
+
+# managed-plugins.json is produced by scripts/sync-harness.mjs: [{ id, source, enabled }].
+function Get-ManagedPluginEntries {
+  $fallback = @(
+    [PSCustomObject]@{ Id = "orchestrator";      Source = "matteoeleouet/orchestrator";         Enabled = $true },
+    [PSCustomObject]@{ Id = "agent-observatory"; Source = "zhjiang22/agent-observatory";        Enabled = $true },
+    [PSCustomObject]@{ Id = "project-memory";    Source = "github:wlecki/paseo-project-memory"; Enabled = $true }
+  )
+  $path = Join-Path $HarnessRoot "managed-plugins.json"
+  if (-not (Test-Path -LiteralPath $path)) {
+    Write-Info "managed-plugins.json not found; using the default core registry plugin list."
+    return $fallback
+  }
+  $parsed = $null
+  try {
+    $parsed = ([System.IO.File]::ReadAllText($path, $Utf8NoBom) | ConvertFrom-Json)
+  } catch {
+    Write-Warn "managed-plugins.json is not valid JSON; falling back to the default core registry plugin list."
+    return $fallback
+  }
+  $rawList = @()
+  if ($parsed -is [System.Array]) {
+    $rawList = @($parsed)
+  } elseif ($null -ne $parsed) {
+    $pluginsProp = $parsed.PSObject.Properties["plugins"]
+    if ($null -ne $pluginsProp -and $null -ne $pluginsProp.Value) {
+      $rawList = @($pluginsProp.Value)
+    } elseif ($null -ne $parsed.PSObject.Properties["id"]) {
+      $rawList = @($parsed)
+    }
+  }
+  $entries = New-Object System.Collections.Generic.List[object]
+  $seen = @{}
+  foreach ($item in $rawList) {
+    if ($null -eq $item) { continue }
+    $idProp = $item.PSObject.Properties["id"]
+    if ($null -eq $idProp -or [string]::IsNullOrWhiteSpace([string]$idProp.Value)) { continue }
+    $id = ([string]$idProp.Value).Trim()
+    if ($seen.ContainsKey($id)) { continue }
+    $seen[$id] = $true
+    $srcProp = $item.PSObject.Properties["source"]
+    $source = if ($null -eq $srcProp) { "" } else { ([string]$srcProp.Value).Trim() }
+    $enabledProp = $item.PSObject.Properties["enabled"]
+    $enabled = if ($null -eq $enabledProp) { $true } else { [bool]$enabledProp.Value }
+    $entries.Add([PSCustomObject]@{ Id = $id; Source = $source; Enabled = $enabled })
+  }
+  if ($entries.Count -eq 0) {
+    Write-Warn "managed-plugins.json contains no usable plugin entries; using the default core registry plugin list."
+    return $fallback
+  }
+  Write-Info "Read $($entries.Count) managed plugin entries from managed-plugins.json."
+  return @($entries.ToArray())
 }
 
 # 1. Preflight checks
@@ -269,59 +400,56 @@ if (-not $SkipRuntime) {
   Write-Step "2/6 Skipping runtime provisioning (-SkipRuntime)"
 }
 
-# 3. Deploy local plugins: always-orchestrate, hermes-usage, monid
-$localPluginIds = @("always-orchestrate", "hermes-usage", "monid")
-$localPluginTopFiles = @(
-  "paseo-plugin.json",
-  "package.json",
-  "package-lock.json",
-  "tsconfig.json",
-  "tsconfig.server.json",
-  "OVERVIEW.md",
-  "index.client.tsx",
-  "index.server.ts"
-)
-$localPluginSubdirs = @("client", "server", "shared", "test")
+# 3. Deploy every local plugin found under <harness>/plugins/*/paseo-plugin.json
+$localPluginIds = @(Get-HarnessLocalPluginIds)
 
-Write-Step "3/6 Deploying local plugins: $($localPluginIds -join ', ')"
+Write-Step "3/6 Deploying local plugins (discovered: $(if ($localPluginIds.Count) { $localPluginIds -join ', ' } else { 'none' }))"
+if ($localPluginIds.Count -eq 0) {
+  Write-Warn "No plugin folder with paseo-plugin.json found under $(Join-Path $HarnessRoot 'plugins'); nothing to sync."
+}
 foreach ($id in $localPluginIds) {
   $pluginSrc = Join-Path $HarnessRoot ("plugins\" + $id)
   $pluginDst = Join-Path $PaseoHome ("local-plugins\" + $id)
 
-  if (-not (Test-Path $pluginSrc)) {
+  if (-not (Test-Path -LiteralPath $pluginSrc)) {
     Write-Warn "Local plugin source directory not found, skipping sync: $pluginSrc"
     continue
   }
 
-  $presentSubdirs = @($localPluginSubdirs | Where-Object { Test-Path (Join-Path $pluginSrc $_) })
-  $subdirsLabel = if ($presentSubdirs.Count -gt 0) { $presentSubdirs -join ", " } else { "none" }
+  $topFiles = @(Get-ChildItem -LiteralPath $pluginSrc -File -Force -ErrorAction SilentlyContinue |
+    Where-Object { -not (Test-PluginSkipName $_.Name) })
+  $subDirs = @(Get-ChildItem -LiteralPath $pluginSrc -Directory -Force -ErrorAction SilentlyContinue |
+    Where-Object { ($PluginSkipDirNames -notcontains $_.Name) -and -not (Test-PluginSkipName $_.Name) })
+  $srcPkgPath = Join-Path $pluginSrc "package.json"
+  $hasPkg = Test-Path -LiteralPath $srcPkgPath
+  $needsInstall = $hasPkg -and -not (Test-Path -LiteralPath (Join-Path $pluginDst "node_modules\@getpaseo\plugin"))
+  $hasTypecheck = Test-PackageHasScript -PackageJsonPath $srcPkgPath -ScriptName "typecheck"
+  $dirsLabel = if ($subDirs.Count -gt 0) { ($subDirs | ForEach-Object { $_.Name }) -join ", " } else { "none" }
 
   if ($DryRun) {
-    Write-Info "[DryRun] Sync local plugin '$id': $pluginSrc -> $pluginDst (subdirs: $subdirsLabel), run npm install (if needed) & npm run typecheck"
+    $plan = "files: $($topFiles.Count), dirs: $dirsLabel, npm install: $(if ($needsInstall) { 'yes' } else { 'no' })"
+    $plan += ", typecheck: $(if (-not $hasPkg) { 'no (no package.json)' } elseif ($hasTypecheck) { 'yes' } else { 'skip (no typecheck script)' })"
+    Write-Info "[DryRun] Sync local plugin '$id': $pluginSrc -> $pluginDst ($plan)"
     continue
   }
 
-  New-Item -ItemType Directory -Force -Path $pluginDst | Out-Null
-  foreach ($file in $localPluginTopFiles) {
-    $srcFile = Join-Path $pluginSrc $file
-    if (Test-Path $srcFile) {
-      Copy-Item -Force -Path $srcFile -Destination (Join-Path $pluginDst $file)
-    }
-  }
+  Copy-PluginTree -Source $pluginSrc -Destination $pluginDst
+  Write-Info "Synced '$id': $($topFiles.Count) top-level file(s), $($subDirs.Count) dir(s) [$dirsLabel] -> $pluginDst"
 
-  foreach ($subdir in $presentSubdirs) {
-    $srcSubdir = Join-Path $pluginSrc $subdir
-    $dstSubdir = Join-Path $pluginDst $subdir
-    New-Item -ItemType Directory -Force -Path $dstSubdir | Out-Null
-    Copy-Item -Recurse -Force -Path (Join-Path $srcSubdir "*") -Destination $dstSubdir
-  }
-
-  if (-not (Test-Path (Join-Path $pluginDst "node_modules\@getpaseo\plugin"))) {
+  if ($needsInstall) {
     Write-Info "Installing dependencies for $id..."
     Invoke-Checked -FilePath "npm" -Arguments @("install", "--no-audit", "--no-fund") -WorkingDirectory $pluginDst
   }
-  Write-Info "Typechecking $id..."
-  Invoke-Checked -FilePath "npm" -Arguments @("run", "typecheck") -WorkingDirectory $pluginDst
+  if (-not $hasPkg) {
+    Write-Info "Skipping npm install and typecheck for $id (no package.json)."
+    continue
+  }
+  if ($hasTypecheck) {
+    Write-Info "Typechecking $id..."
+    Invoke-Checked -FilePath "npm" -Arguments @("run", "typecheck") -WorkingDirectory $pluginDst
+  } else {
+    Write-Info "Skipping typecheck for $id (no typecheck script in package.json)"
+  }
 }
 
 # 3b. Sync portable skills to ~/.agents/skills and ~/.claude/skills
@@ -386,63 +514,69 @@ if ($DryRun) {
   Write-Info "Updated $configPath (preserved machine-local keys such as relay, cors, hosts, and existing plugins)."
 }
 
-# 5. Reload daemon config & install/reload plugins
+# 5. Reload daemon config & install/reload plugins (registry plugins from managed-plugins.json + all local plugins)
 if (-not $SkipPlugins) {
   Write-Step "5/6 Reloading Paseo config and aligning plugins"
+  Invoke-Checked -FilePath "paseo" -Arguments @("reload", "--json")
+
+  $installed = Get-InstalledPluginStatusMap
   if ($DryRun) {
-    Write-Info "[DryRun] paseo reload --json"
-    Write-Info "[DryRun] Ensure registry plugins installed: orchestrator, agent-observatory, project-memory"
-    foreach ($id in $localPluginIds) {
-      $pluginSrc = Join-Path $HarnessRoot ("plugins\" + $id)
-      $pluginDst = Join-Path $PaseoHome ("local-plugins\" + $id)
-      if ((Test-Path $pluginDst) -or (Test-Path $pluginSrc)) {
-        Write-Info "[DryRun] Install or reload local plugin '$id' ($pluginDst)"
-      } else {
-        Write-Warn "[DryRun] Local plugin '$id' not present at $pluginSrc or $pluginDst; would skip install/reload"
-      }
+    Write-Info "[DryRun] paseo plugin ls (read-only) reported $($installed.Count) installed plugin(s)."
+  } elseif ($installed.Count -eq 0) {
+    Write-Warn "Could not read 'paseo plugin ls' output (daemon offline or CLI missing); treating every plugin as not installed."
+  }
+
+  $localIdSet = @{}
+  foreach ($id in $localPluginIds) { $localIdSet[$id] = $true }
+
+  foreach ($p in (Get-ManagedPluginEntries)) {
+    if (-not $p.Enabled) {
+      Write-Info "Plugin $($p.Id) is disabled in managed-plugins.json; leaving untouched."
+      continue
     }
-  } else {
-    Invoke-Checked -FilePath "paseo" -Arguments @("reload", "--json")
-
-    $lsLines = @(& paseo plugin ls 2>$null)
-    $installed = @{}
-    foreach ($line in $lsLines) {
-      if ($line -match '^([a-z0-9][a-z0-9-]*)\s+(running|stopped|disabled|failed|loading)\s+') {
-        $installed[$Matches[1]] = $Matches[2]
-      }
+    if ($localIdSet.ContainsKey($p.Id)) {
+      Write-Info "Plugin $($p.Id) is shipped as a local plugin (plugins\$($p.Id)); skipping registry install/update."
+      continue
     }
-
-    $managedPlugins = @(
-      @{ Id = "orchestrator";      Source = "matteoeleouet/orchestrator" },
-      @{ Id = "agent-observatory"; Source = "zhjiang22/agent-observatory" },
-      @{ Id = "project-memory";    Source = "github:wlecki/paseo-project-memory" }
-    )
-
-    foreach ($p in $managedPlugins) {
-      if (-not $installed.ContainsKey($p.Id)) {
-        Write-Info "Installing plugin $($p.Id) from $($p.Source)..."
-        Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "install", $p.Source)
-      } elseif ($UpdateRegistryPlugins) {
-        Write-Info "Updating plugin $($p.Id)..."
-        Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "update", $p.Id)
-      } else {
-        Write-Info "Plugin $($p.Id) already installed (status: $($installed[$p.Id])); leaving untouched."
-      }
-    }
-
-    foreach ($id in $localPluginIds) {
-      $pluginDst = Join-Path $PaseoHome ("local-plugins\" + $id)
-      if (-not (Test-Path $pluginDst)) {
-        Write-Warn "Local plugin directory missing, skipping install/reload: $pluginDst"
+    if (-not $installed.ContainsKey($p.Id)) {
+      if ([string]::IsNullOrWhiteSpace($p.Source)) {
+        Write-Warn "Plugin $($p.Id) is not installed and has no 'source' in managed-plugins.json; skipping install."
         continue
       }
-      if ($installed.ContainsKey($id)) {
-        Write-Info "Reloading local plugin $id..."
-        Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "reload", $id)
-      } else {
-        Write-Info "Installing local plugin $id..."
-        Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "install", $pluginDst)
+      Write-Info "Installing plugin $($p.Id) from $($p.Source)..."
+      Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "install", $p.Source)
+    } elseif ($UpdateRegistryPlugins) {
+      Write-Info "Updating plugin $($p.Id)..."
+      Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "update", $p.Id)
+    } else {
+      Write-Info "Plugin $($p.Id) already installed (status: $($installed[$p.Id])); leaving untouched."
+    }
+  }
+
+  if ($localPluginIds.Count -eq 0) {
+    Write-Info "No local plugins discovered; nothing to install or reload from plugins/."
+  }
+  foreach ($id in $localPluginIds) {
+    $pluginSrc = Join-Path $HarnessRoot ("plugins\" + $id)
+    $pluginDst = Join-Path $PaseoHome ("local-plugins\" + $id)
+    if (-not (Test-Path -LiteralPath $pluginDst)) {
+      if ($DryRun -and (Test-Path -LiteralPath $pluginSrc)) {
+        if ($installed.ContainsKey($id)) {
+          Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "reload", $id)
+        } else {
+          Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "install", $pluginDst)
+        }
+        continue
       }
+      Write-Warn "Local plugin directory missing, skipping install/reload: $pluginDst"
+      continue
+    }
+    if ($installed.ContainsKey($id)) {
+      Write-Info "Reloading local plugin $id..."
+      Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "reload", $id)
+    } else {
+      Write-Info "Installing local plugin $id..."
+      Invoke-Checked -FilePath "paseo" -Arguments @("plugin", "install", $pluginDst)
     }
   }
 } else {

@@ -90,6 +90,24 @@ export const cancelWorkerUiRpc = defineRpc({
   output: z.object({ ok: z.boolean() }),
 });
 
+/** Window hygiene: archive every finished orchestration window that is still cluttering the sidebar. */
+export const cleanFinishedWorkersRpc = defineRpc({
+  name: "always-orchestrate.window.clean",
+  input: z.object({}),
+  output: z.object({
+    archivedCount: z.number().int(),
+  }),
+});
+
+/** Window hygiene: give active top-level conversations whose tab still shows a raw/truncated prompt a concise title. */
+export const renameTruncatedAgentsRpc = defineRpc({
+  name: "always-orchestrate.window.rename",
+  input: z.object({}),
+  output: z.object({
+    renamedCount: z.number().int(),
+  }),
+});
+
 export const watchSteersSub = defineSubscription({
   name: "always-orchestrate.steer.watch",
   input: z.object({

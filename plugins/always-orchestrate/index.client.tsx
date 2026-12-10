@@ -2,7 +2,15 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { AutoApproveToggle } from "./client/auto-approve";
 import { EnableOrchestrator } from "./client/enable";
 import { SteerTimelineCard, UniversalSteerPill } from "./client/steer-pill";
-import { hasNativeSteer, pushSteerRpc, STEER_CARD_KIND, STEER_CARD_VERSION, SteerTimelineDataSchema } from "./shared/steer";
+import {
+  cleanFinishedWorkersRpc,
+  hasNativeSteer,
+  pushSteerRpc,
+  renameTruncatedAgentsRpc,
+  STEER_CARD_KIND,
+  STEER_CARD_VERSION,
+  SteerTimelineDataSchema,
+} from "./shared/steer";
 
 const BYPASS_HOOK_MODES = new Set(["full-access", "yolo", "bypassPermissions", "fullAccess"]);
 
@@ -15,6 +23,24 @@ export default function contribute(client: PluginClientContext) {
     version: STEER_CARD_VERSION,
     schema: SteerTimelineDataSchema,
     Component: SteerTimelineCard,
+  });
+  client.addCommandCenterItem({
+    id: "clean-finished-workers",
+    title: "一键归档已完成的子 Agent 窗口",
+    icon: "Archive",
+    context: "global",
+    async onSelect({ rpc }) {
+      await rpc(cleanFinishedWorkersRpc, {});
+    },
+  });
+  client.addCommandCenterItem({
+    id: "rename-truncated-agents",
+    title: "智能重命名截断的会话标题",
+    icon: "Sparkles",
+    context: "global",
+    async onSelect({ rpc }) {
+      await rpc(renameTruncatedAgentsRpc, {});
+    },
   });
   client.addSlashCommand({
     name: "steer",

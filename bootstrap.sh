@@ -162,6 +162,121 @@ run_checked_in_dir() {
   )
 }
 
+# ---- dynamic plugin sync helpers -------------------------------------------------
+# Node used for JSON parsing (no jq / python dependency). Resolved after Step 2.
+NODE_BIN="node"
+
+# Never shipped into ~/.paseo: per-machine junk, logs, backups and local secrets.
+is_excluded_plugin_name() {
+  case "$1" in
+    .DS_Store|Thumbs.db) return 0 ;;
+    *.log) return 0 ;;
+    *.bak*) return 0 ;;
+    .env*) return 0 ;;
+  esac
+  return 1
+}
+
+is_skipped_plugin_dir() {
+  case "$1" in
+    node_modules|.git) return 0 ;;
+  esac
+  return 1
+}
+
+# Recursively mirror $1 -> $2, skipping node_modules/.git dirs and junk/secret files.
+copy_plugin_tree() {
+  local src="$1" dst="$2" entry name
+  mkdir -p "$dst"
+  for entry in "${src}"/* "${src}"/.*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name="${entry##*/}"
+    case "$name" in
+      .|..) continue ;;
+    esac
+    if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+      if is_skipped_plugin_dir "$name" || is_excluded_plugin_name "$name"; then
+        continue
+      fi
+      copy_plugin_tree "$entry" "${dst}/${name}"
+    else
+      if is_excluded_plugin_name "$name"; then
+        continue
+      fi
+      cp -Rf "$entry" "${dst}/${name}"
+    fi
+  done
+}
+
+# plugin_has_script <package.json> <script-name> -> exit 0 when scripts.<name> exists
+plugin_has_script() {
+  local pkg="$1" script="$2"
+  if [ ! -f "$pkg" ]; then
+    return 1
+  fi
+  if [ -n "$NODE_BIN" ] && { command -v "$NODE_BIN" >/dev/null 2>&1 || [ -x "$NODE_BIN" ]; }; then
+    if "$NODE_BIN" -e '
+const fs = require("fs");
+let pkg = null;
+try {
+  pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, ""));
+} catch (e) {
+  process.exit(2);
+}
+const want = process.argv[2];
+const hit = !!(pkg && pkg.scripts && typeof pkg.scripts[want] === "string" && pkg.scripts[want].length > 0);
+process.exit(hit ? 0 : 1);
+' "$pkg" "$script" >/dev/null 2>&1; then
+      return 0
+    else
+      return 1
+    fi
+  fi
+  # Node unavailable: crude key-presence fallback so bootstrap never hard-fails here.
+  grep -Eq "\"${script}\"[[:space:]]*:" "$pkg"
+}
+
+# Discovers <plugins>/*/paseo-plugin.json and prints one plugin id per line, sorted.
+discover_local_plugin_ids() {
+  local plugins_dir="$1" entry name
+  [ -d "$plugins_dir" ] || return 0
+  for entry in "${plugins_dir}"/*; do
+    [ -d "$entry" ] || continue
+    name="${entry##*/}"
+    if [ -f "${entry}/paseo-plugin.json" ]; then
+      printf '%s\n' "$name"
+    fi
+  done | LC_ALL=C sort
+}
+
+# Prints managed-plugins.json as "<id>US<source>US<enabled>" lines (array root or {plugins:[...]}).
+# US (0x1f) is used instead of TAB on purpose: `read` collapses consecutive IFS *whitespace*
+# characters, which would shift an empty <source> into <enabled>.
+parse_managed_plugins() {
+  local file="$1"
+  [ -f "$file" ] || return 1
+  [ -n "$NODE_BIN" ] || return 1
+  "$NODE_BIN" -e '
+const fs = require("fs");
+let data = null;
+try {
+  data = JSON.parse(fs.readFileSync(process.argv[1], "utf8").replace(/^\uFEFF/, ""));
+} catch (e) {
+  process.exit(1);
+}
+const list = Array.isArray(data) ? data : (data && Array.isArray(data.plugins) ? data.plugins : []);
+const seen = new Set();
+for (const item of list) {
+  if (!item || typeof item.id !== "string" || item.id.trim() === "") continue;
+  const id = item.id.trim();
+  if (seen.has(id)) continue;
+  seen.add(id);
+  const source = typeof item.source === "string" ? item.source.trim() : "";
+  process.stdout.write(id + "\u001f" + source + "\u001f" + (item.enabled === false ? "false" : "true") + "\n");
+}
+' "$file"
+}
+
 # 1. Preflight checks
 write_step "1/6 Preflight checks (PaseoHome: ${PASEO_HOME})"
 
@@ -409,10 +524,15 @@ else
   write_step "2/6 Skipping runtime provisioning (--skip-runtime)"
 fi
 
-# 3. Deploy local plugins: always-orchestrate, hermes-usage, monid
-LOCAL_PLUGIN_IDS="always-orchestrate hermes-usage monid"
-LOCAL_PLUGIN_TOP_FILES="paseo-plugin.json package.json package-lock.json tsconfig.json tsconfig.server.json OVERVIEW.md index.client.tsx index.client.ts index.server.ts"
-LOCAL_PLUGIN_SUBDIRS="client server shared test"
+# 3. Deploy every local plugin found under <harness>/plugins/*/paseo-plugin.json
+if [ -x "$NODE24_BIN" ]; then
+  NODE_BIN="$NODE24_BIN"
+elif ! command -v node >/dev/null 2>&1; then
+  NODE_BIN=""
+fi
+
+LOCAL_PLUGIN_IDS="$(discover_local_plugin_ids "${HARNESS_ROOT}/plugins" | tr '\n' ' ')"
+LOCAL_PLUGIN_IDS="${LOCAL_PLUGIN_IDS% }"
 
 NPM_BIN_FOR_PLUGINS="npm"
 NPM_PATH_PREFIX_FOR_PLUGINS=""
@@ -421,7 +541,13 @@ if [ -x "${NODE24_DIR}/bin/npm" ]; then
   NPM_PATH_PREFIX_FOR_PLUGINS="${NODE24_DIR}/bin:"
 fi
 
-write_step "3/6 Deploying local plugins: always-orchestrate, hermes-usage, monid"
+if [ -n "$LOCAL_PLUGIN_IDS" ]; then
+  write_step "3/6 Deploying local plugins (discovered: $(printf '%s' "$LOCAL_PLUGIN_IDS" | tr ' ' ',' | sed 's/,/, /g'))"
+else
+  write_step "3/6 Deploying local plugins (discovered: none)"
+  write_warn "No plugin folder with paseo-plugin.json found under ${HARNESS_ROOT}/plugins; nothing to sync."
+fi
+
 for id in $LOCAL_PLUGIN_IDS; do
   plugin_src="${HARNESS_ROOT}/plugins/${id}"
   plugin_dst="${PASEO_HOME}/local-plugins/${id}"
@@ -431,34 +557,62 @@ for id in $LOCAL_PLUGIN_IDS; do
     continue
   fi
 
-  present_subdirs=""
-  for subdir in $LOCAL_PLUGIN_SUBDIRS; do
-    if [ -d "${plugin_src}/${subdir}" ]; then
-      present_subdirs="${present_subdirs:+$present_subdirs, }${subdir}"
+  top_file_count=0
+  subdirs_label=""
+  for entry in "${plugin_src}"/* "${plugin_src}"/.*; do
+    [ -e "$entry" ] || continue
+    name="${entry##*/}"
+    case "$name" in
+      .|..) continue ;;
+    esac
+    if [ -d "$entry" ] && [ ! -L "$entry" ]; then
+      if is_skipped_plugin_dir "$name"; then
+        continue
+      fi
+      if is_excluded_plugin_name "$name"; then
+        continue
+      fi
+      if [ -z "$subdirs_label" ]; then
+        subdirs_label="$name"
+      else
+        subdirs_label="${subdirs_label}, ${name}"
+      fi
+    elif [ -f "$entry" ] || [ -L "$entry" ]; then
+      if is_excluded_plugin_name "$name"; then
+        continue
+      fi
+      top_file_count=$((top_file_count + 1))
     fi
   done
-  subdirs_label="${present_subdirs:-none}"
+  subdirs_label="${subdirs_label:-none}"
+
+  has_pkg="false"
+  if [ -f "${plugin_src}/package.json" ]; then
+    has_pkg="true"
+  fi
+  needs_install="false"
+  if [ "$has_pkg" = "true" ] && [ ! -d "${plugin_dst}/node_modules/@getpaseo/plugin" ]; then
+    needs_install="true"
+  fi
+  if [ "$has_pkg" = "true" ]; then
+    if plugin_has_script "${plugin_src}/package.json" "typecheck"; then
+      typecheck_label="yes"
+    else
+      typecheck_label="skip (no typecheck script)"
+    fi
+  else
+    typecheck_label="no (no package.json)"
+  fi
 
   if [ "$DRY_RUN" -eq 1 ]; then
-    write_info "[DryRun] Sync local plugin '${id}': ${plugin_src} -> ${plugin_dst} (subdirs: ${subdirs_label}), run npm install (if needed) & npm run typecheck"
+    write_info "[DryRun] Sync local plugin '${id}': ${plugin_src} -> ${plugin_dst} (files: ${top_file_count}, dirs: ${subdirs_label}, npm install: ${needs_install}, typecheck: ${typecheck_label})"
     continue
   fi
 
-  mkdir -p "$plugin_dst"
-  for top_file in $LOCAL_PLUGIN_TOP_FILES; do
-    if [ -f "${plugin_src}/${top_file}" ]; then
-      cp -f "${plugin_src}/${top_file}" "${plugin_dst}/${top_file}"
-    fi
-  done
+  copy_plugin_tree "$plugin_src" "$plugin_dst"
+  write_info "Synced '${id}': ${top_file_count} top-level file(s), dirs [${subdirs_label}] -> ${plugin_dst}"
 
-  for subdir in $LOCAL_PLUGIN_SUBDIRS; do
-    if [ -d "${plugin_src}/${subdir}" ]; then
-      mkdir -p "${plugin_dst}/${subdir}"
-      cp -Rf "${plugin_src}/${subdir}/." "${plugin_dst}/${subdir}/"
-    fi
-  done
-
-  if [ ! -d "${plugin_dst}/node_modules/@getpaseo/plugin" ]; then
+  if [ "$needs_install" = "true" ]; then
     write_info "Installing dependencies for ${id}..."
     (
       cd "$plugin_dst"
@@ -466,11 +620,20 @@ for id in $LOCAL_PLUGIN_IDS; do
     )
   fi
 
-  write_info "Typechecking ${id}..."
-  (
-    cd "$plugin_dst"
-    PATH="${NPM_PATH_PREFIX_FOR_PLUGINS}${PATH}" "$NPM_BIN_FOR_PLUGINS" run typecheck
-  )
+  if [ "$has_pkg" != "true" ]; then
+    write_info "Skipping npm install and typecheck for ${id} (no package.json)."
+    continue
+  fi
+
+  if plugin_has_script "${plugin_dst}/package.json" "typecheck"; then
+    write_info "Typechecking ${id}..."
+    (
+      cd "$plugin_dst"
+      PATH="${NPM_PATH_PREFIX_FOR_PLUGINS}${PATH}" "$NPM_BIN_FOR_PLUGINS" run typecheck
+    )
+  else
+    write_info "Skipping typecheck for ${id} (no typecheck script in package.json)"
+  fi
 done
 
 # 3b. Sync portable skills to ~/.agents/skills and ~/.claude/skills
@@ -638,75 +801,95 @@ else
   write_info "Updated ${CONFIG_PATH} (rewrote POSIX /bin/sh runtime commands and preserved machine-local keys such as relay, cors, hosts, and existing plugins)."
 fi
 
-# 5. Reload daemon config & install/reload plugins
+# 5. Reload daemon config & install/reload plugins (registry plugins from managed-plugins.json + all local plugins)
+get_installed_plugin_status() {
+  local target_id="$1"
+  printf '%s\n' "$PLUGIN_LS_OUTPUT" | awk -v id="$target_id" '
+    $1 == id && ($2 == "running" || $2 == "stopped" || $2 == "disabled" || $2 == "failed" || $2 == "loading" || $2 == "error") {
+      print $2
+      exit
+    }
+  '
+}
+
 if [ "$SKIP_PLUGINS" -eq 0 ]; then
   write_step "5/6 Reloading Paseo config and aligning plugins"
+  run_checked paseo reload --json
+
+  PLUGIN_LS_OUTPUT="$(paseo plugin ls 2>/dev/null || true)"
   if [ "$DRY_RUN" -eq 1 ]; then
-    write_info "[DryRun] paseo reload --json"
-    if [ "$UPDATE_REGISTRY_PLUGINS" -eq 1 ]; then
-      write_info "[DryRun] Ensure & update registry plugins: orchestrator, agent-observatory, project-memory"
-    else
-      write_info "[DryRun] Ensure registry plugins installed: orchestrator, agent-observatory, project-memory"
+    detected_count="$(printf '%s\n' "$PLUGIN_LS_OUTPUT" | awk '
+      $2 == "running" || $2 == "stopped" || $2 == "disabled" || $2 == "failed" || $2 == "loading" || $2 == "error" { c++ }
+      END { print c + 0 }')"
+    write_info "[DryRun] paseo plugin ls (read-only) reported ${detected_count} installed plugin(s)."
+  elif [ -z "$PLUGIN_LS_OUTPUT" ]; then
+    write_warn "Could not read 'paseo plugin ls' output (daemon offline or CLI missing); treating every plugin as not installed."
+  fi
+
+  MANAGED_FILE="${HARNESS_ROOT}/managed-plugins.json"
+  MANAGED_LIST=""
+  if [ -f "$MANAGED_FILE" ]; then
+    MANAGED_LIST="$(parse_managed_plugins "$MANAGED_FILE" || true)"
+    if [ -z "$MANAGED_LIST" ]; then
+      write_warn "managed-plugins.json has no usable entries (invalid JSON or Node unavailable); using the default core registry plugin list."
     fi
-    for id in $LOCAL_PLUGIN_IDS; do
-      plugin_src="${HARNESS_ROOT}/plugins/${id}"
-      plugin_dst="${PASEO_HOME}/local-plugins/${id}"
-      if [ -d "$plugin_dst" ] || [ -d "$plugin_src" ]; then
-        write_info "[DryRun] Install or reload local plugin '${id}' (${plugin_dst})"
-      else
-        write_warn "[DryRun] Local plugin '${id}' not present at ${plugin_src} or ${plugin_dst}; would skip install/reload"
-      fi
-    done
   else
-    run_checked paseo reload --json
+    write_info "managed-plugins.json not found; using the default core registry plugin list."
+  fi
+  if [ -z "$MANAGED_LIST" ]; then
+    MANAGED_LIST="$(printf 'orchestrator\037matteoeleouet/orchestrator\037true\nagent-observatory\037zhjiang22/agent-observatory\037true\nproject-memory\037github:wlecki/paseo-project-memory\037true')"
+  fi
 
-    PLUGIN_LS_OUTPUT="$(paseo plugin ls 2>/dev/null || true)"
-
-    get_installed_plugin_status() {
-      local target_id="$1"
-      printf '%s\n' "$PLUGIN_LS_OUTPUT" | awk -v id="$target_id" '
-        $1 == id && ($2 == "running" || $2 == "stopped" || $2 == "disabled" || $2 == "failed" || $2 == "loading") {
-          print $2
-          exit
-        }
-      '
-    }
-
-    for spec in \
-      "orchestrator|matteoeleouet/orchestrator" \
-      "agent-observatory|zhjiang22/agent-observatory" \
-      "project-memory|github:wlecki/paseo-project-memory"
-    do
-      p_id="${spec%%|*}"
-      p_src="${spec#*|}"
-      p_status="$(get_installed_plugin_status "$p_id")"
-      if [ -z "$p_status" ]; then
-        write_info "Installing plugin ${p_id} from ${p_src}..."
-        run_checked paseo plugin install "$p_src"
-      elif [ "$UPDATE_REGISTRY_PLUGINS" -eq 1 ]; then
-        write_info "Updating plugin ${p_id}..."
-        run_checked paseo plugin update "$p_id"
-      else
-        write_info "Plugin ${p_id} already installed (status: ${p_status}); leaving untouched."
-      fi
-    done
-
-    for id in $LOCAL_PLUGIN_IDS; do
-      plugin_dst="${PASEO_HOME}/local-plugins/${id}"
-      if [ ! -d "$plugin_dst" ]; then
-        write_warn "Local plugin directory missing, skipping install/reload: ${plugin_dst}"
+  while IFS=$'\037' read -r m_id m_source m_enabled; do
+    [ -n "$m_id" ] || continue
+    if [ "$m_enabled" = "false" ]; then
+      write_info "Plugin ${m_id} is disabled in managed-plugins.json; leaving untouched."
+      continue
+    fi
+    if [ -f "${HARNESS_ROOT}/plugins/${m_id}/paseo-plugin.json" ]; then
+      write_info "Plugin ${m_id} is shipped as a local plugin (plugins/${m_id}); skipping registry install/update."
+      continue
+    fi
+    m_status="$(get_installed_plugin_status "$m_id")"
+    if [ -z "$m_status" ]; then
+      if [ -z "$m_source" ]; then
+        write_warn "Plugin ${m_id} is not installed and has no 'source' in managed-plugins.json; skipping install."
         continue
       fi
-      p_status="$(get_installed_plugin_status "$id")"
-      if [ -n "$p_status" ]; then
-        write_info "Reloading local plugin ${id}..."
-        run_checked paseo plugin reload "$id"
-      else
-        write_info "Installing local plugin ${id}..."
-        run_checked paseo plugin install "$plugin_dst"
-      fi
-    done
+      write_info "Installing plugin ${m_id} from ${m_source}..."
+      run_checked paseo plugin install "$m_source"
+    elif [ "$UPDATE_REGISTRY_PLUGINS" -eq 1 ]; then
+      write_info "Updating plugin ${m_id}..."
+      run_checked paseo plugin update "$m_id"
+    else
+      write_info "Plugin ${m_id} already installed (status: ${m_status}); leaving untouched."
+    fi
+  done <<MANAGED_EOF
+${MANAGED_LIST}
+MANAGED_EOF
+
+  if [ -z "$LOCAL_PLUGIN_IDS" ]; then
+    write_info "No local plugins discovered; nothing to install or reload from plugins/."
   fi
+  for id in $LOCAL_PLUGIN_IDS; do
+    plugin_dst="${PASEO_HOME}/local-plugins/${id}"
+    if [ ! -d "$plugin_dst" ]; then
+      if [ "$DRY_RUN" -eq 1 ] && [ -d "${HARNESS_ROOT}/plugins/${id}" ]; then
+        write_info "[DryRun] Would install local plugin '${id}' from ${plugin_dst} (created by Step 3)"
+      else
+        write_warn "Local plugin directory missing, skipping install/reload: ${plugin_dst}"
+      fi
+      continue
+    fi
+    p_status="$(get_installed_plugin_status "$id")"
+    if [ -n "$p_status" ]; then
+      write_info "Reloading local plugin ${id}..."
+      run_checked paseo plugin reload "$id"
+    else
+      write_info "Installing local plugin ${id}..."
+      run_checked paseo plugin install "$plugin_dst"
+    fi
+  done
 else
   write_step "5/6 Skipping plugin install/reload (--skip-plugins)"
 fi

@@ -1,11 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { defineAgentTool, type PluginServerContext } from "@getpaseo/plugin/server";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { defineAgentTool, execCommand, type PluginServerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
   cancelWorkerUiRpc,
+  cleanFinishedWorkersRpc,
   clearSteerRpc,
   hasNativeSteer,
   pushSteerRpc,
+  renameTruncatedAgentsRpc,
   STEER_CARD_KIND,
   STEER_CARD_VERSION,
   steerWorkerUiRpc,
@@ -27,6 +32,54 @@ const NUDGE_PREFIX = "[Orchestrator]";
 const WORKER_TIMEOUT_MS = 30 * 60_000;
 const REVIEW_TIMEOUT_MS = 15 * 60_000;
 
+const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+const AUTO_TITLED_KEY = "always-orchestrate.autoTitled";
+const AGENT_ID_RE = /^[0-9a-f-]{36}$/i;
+const CLI_TIMEOUT_MS = 8_000;
+const RAW_TITLE_MAX_CHARS = 22;
+const TARGET_TITLE_MAX_CHARS = 18;
+const PREFIX_PROBE_CHARS = 14;
+const ROLE_TITLE_RE = /^\[(research|implementer|reviewer|auto-review)\]/i;
+const URL_RE = /https?:\/\/\S+/gi;
+
+const TITLE_FILLER_PREFIXES = [
+  "请帮我",
+  "帮我",
+  "麻烦帮我",
+  "麻烦",
+  "请问一下",
+  "请问",
+  "我需要",
+  "我现在",
+  "我要",
+  "我想",
+  "能不能",
+  "能否",
+  "目前",
+  "现在",
+  "正在用",
+  "正在",
+  "下面教你",
+  "接下来",
+  "首先",
+];
+
+const TOPIC_HINTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bpaseo\b/i, "Paseo"],
+  [/\bmonid\b/i, "Monid"],
+  [/\b(asr|语音|语料|转写)\b/i, "ASR"],
+  [/\bbabycare\b/i, "BabyCare"],
+  [/\bhermes\b/i, "Hermes"],
+  [/\b(qwen|千问)\b/i, "Qwen"],
+  [/\bminimax\b/i, "MiniMax"],
+  [/\b(usage|用量|额度|quota|token\s*plan)\b/i, "用量"],
+  [/\b(gemini|antigravity|stitch|genkit)\b/i, "Google AI"],
+  [/\b(openclaw)\b/i, "环境"],
+  [/\b(centos|linux|ssh|服务器|部署)\b/i, "运维"],
+  [/\b(svg|动图|视频|短视频|ui|前端)\b/i, "创作"],
+  [/\b(llm|大模型|模型|训练)\b/i, "模型"],
+];
+
 /** Modes that bypass Paseo's permission hook inside the CLI; interactive leads use hook-interceptable modes instead. */
 const BYPASS_HOOK_MODES = new Set(["full-access", "yolo", "bypassPermissions", "fullAccess"]);
 
@@ -37,6 +90,9 @@ const WRITING_TOOL =
 const ORCHESTRATOR_PROMPT_PREFIXES = [
   NUDGE_PREFIX,
   "[Live Steering]",
+  "[Parallel Worker Done]",
+  "[Parallel Worker Failed]",
+  "Follow-up turn-end check:",
   "A reminder of your role",
   "Your answer cannot be used:",
   "Before any code, a reviewer checked your plan",
@@ -68,6 +124,7 @@ const ParallelTaskSchema = z.object({
 const DispatchParallelInputSchema = z.object({
   tasks: z.array(ParallelTaskSchema).min(1).max(8),
   autoReview: z.boolean().default(true),
+  keepOpen: z.boolean().default(false),
 });
 
 const ListWorkersInputSchema = z.object({
@@ -87,6 +144,8 @@ const CancelWorkerInputSchema = z.object({
 
 type ParallelRole = z.infer<typeof ParallelTaskSchema>["role"];
 type PaseoApi = Parameters<Parameters<typeof defineAgentTool>[0]["execute"]>[1]["paseo"];
+type AgentHandle = ReturnType<PaseoApi["agents"]["ref"]>;
+type FinishResult = Awaited<ReturnType<AgentHandle["waitForFinish"]>>;
 
 interface TrackedWorker {
   agentId: string;
@@ -97,9 +156,178 @@ interface TrackedWorker {
   role: ParallelRole;
   files: string[];
   autoReview: boolean;
+  keepOpen: boolean;
   startedAt: number;
   state: "running" | "done" | "failed" | "cancelled";
   watching: boolean;
+}
+
+function resolvePaseoCli(): string {
+  const fromEnv = process.env.PASEO_CLI?.trim();
+  if (fromEnv && existsSync(fromEnv)) return fromEnv;
+  const localBin = join(homedir(), ".local", "bin", process.platform === "win32" ? "paseo.cmd" : "paseo");
+  if (existsSync(localBin)) return localBin;
+  return process.platform === "win32" ? "paseo.cmd" : "paseo";
+}
+
+async function renameAgentViaCli(agentId: string, newTitle: string): Promise<boolean> {
+  const trimmed = newTitle.trim();
+  if (!AGENT_ID_RE.test(agentId) || !trimmed) return false;
+  try {
+    await execCommand(resolvePaseoCli(), ["agent", "update", agentId, "--name", trimmed], {
+      timeout: CLI_TIMEOUT_MS,
+    });
+    return true;
+  } catch (error: unknown) {
+    console.error(`always-orchestrate: failed to rename agent ${agentId}`, error);
+    return false;
+  }
+}
+
+function isSubWorkerSnapshot(agent: {
+  title?: string | null;
+  labels?: Record<string, string> | null;
+  metadata?: Record<string, unknown> | null;
+}): boolean {
+  const labels = agent.labels ?? {};
+  const meta = metadataRecord(agent.metadata as object | null | undefined);
+  if (typeof labels["orchestrator.role"] === "string") return true;
+  if (typeof labels[PARENT_AGENT_ID_LABEL] === "string") return true;
+  if (Object.prototype.hasOwnProperty.call(meta, WORKER_KEY)) return true;
+  if (ROLE_TITLE_RE.test((agent.title ?? "").trim())) return true;
+  return false;
+}
+
+function isRawOrTruncatedTitle(title: string | null | undefined, firstUserPrompt?: string): boolean {
+  const t = (title ?? "").trim();
+  if (!t) return true;
+  if (t.length > RAW_TITLE_MAX_CHARS) return true;
+  if (/https?:\/\//i.test(t) || /[\r\n`{}]/.test(t) || t.startsWith("\"")) return true;
+  if (firstUserPrompt) {
+    const cleanPrompt = firstUserPrompt.trim().replace(/\s+/g, " ");
+    if (cleanPrompt.length >= PREFIX_PROBE_CHARS) {
+      const probe = cleanPrompt.slice(0, PREFIX_PROBE_CHARS);
+      if (t.replace(/\s+/g, " ").startsWith(probe)) return true;
+    }
+  }
+  return false;
+}
+
+function deriveConciseTitle(userText: string, assistantText: string): string {
+  const raw = userText.trim() || assistantText.trim();
+  if (!raw) return "";
+
+  let urlDomain = "";
+  const urlMatch = raw.match(/https?:\/\/([^/\s?#]+)/i);
+  if (urlMatch?.[1]) {
+    const host = urlMatch[1].replace(/^www\./i, "").split(".")[0] ?? "";
+    if (host && host.length <= 12) {
+      urlDomain = host.charAt(0).toUpperCase() + host.slice(1);
+    }
+  }
+
+  // Prefer an explicit Markdown heading from assistant reply when the user prompt was mostly code/URL/log dump.
+  let cleaned = raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(URL_RE, " ")
+    .replace(/[`*_#>[\]()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (cleaned.length < 4 && assistantText) {
+    const heading = assistantText
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^#+\s*/, "").replace(/[`*_]/g, "").trim())
+      .find((line) => line.length >= 4 && line.length <= 24);
+    if (heading) cleaned = heading;
+  }
+
+  // Take the first meaningful clause.
+  const clause =
+    cleaned
+      .split(/[。！？!?\n；;，,]/)
+      .map((part) => part.trim())
+      .find((part) => part.length >= 4) ?? cleaned;
+
+  let core = clause;
+  for (const filler of TITLE_FILLER_PREFIXES) {
+    if (core.startsWith(filler) && core.length > filler.length + 2) {
+      core = core.slice(filler.length).trim();
+    }
+  }
+  core = core.replace(/^[：:、，,\-\s]+|[。！？!?，,、：:\-\s]+$/g, "").trim();
+  if (!core) core = urlDomain ? `${urlDomain} 接入与配置` : "会话任务";
+
+  let prefix = "";
+  for (const [pattern, label] of TOPIC_HINTS) {
+    if (pattern.test(raw)) {
+      prefix = label;
+      break;
+    }
+  }
+  if (!prefix && urlDomain) prefix = urlDomain;
+
+  if (prefix && !core.toLowerCase().startsWith(prefix.toLowerCase()) && !core.includes("：")) {
+    const budget = Math.max(6, TARGET_TITLE_MAX_CHARS - prefix.length - 1);
+    const clippedCore = core.length > budget ? core.slice(0, budget).trim() : core;
+    return `${prefix}：${clippedCore}`;
+  }
+
+  return core.length > TARGET_TITLE_MAX_CHARS ? core.slice(0, TARGET_TITLE_MAX_CHARS).trim() : core;
+}
+
+async function readLatestAssistantMessage(handle: AgentHandle): Promise<string | null> {
+  try {
+    const page = await handle.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true });
+    const texts = page.entries
+      .map(({ item }) => item)
+      .filter((item): item is Extract<typeof item, { type: "assistant_message" }> => item.type === "assistant_message")
+      .map((item) => item.text.trim())
+      .filter(Boolean);
+    return texts.length > 0 ? texts.join("\n\n") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Waits until an agent turn genuinely finishes (`idle` / `error` / `timeout`), looping past
+ * transient `status === "permission"` pauses that `agent.permission.before` auto-approves in ~2ms.
+ */
+async function waitUntilTurnSettles(handle: AgentHandle, timeoutMs: number): Promise<FinishResult> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    const remaining = Math.max(1_000, deadline - Date.now());
+    const res = await handle.waitForFinish(remaining);
+    if (res.status !== "permission" || Date.now() >= deadline) {
+      if (res.status === "idle" && !res.lastMessage?.trim()) {
+        const fallbackMsg = await readLatestAssistantMessage(handle);
+        if (fallbackMsg) return { ...res, lastMessage: fallbackMsg };
+      }
+      return res;
+    }
+
+    // Give `agent.permission.before` time to auto-approve and resume the turn.
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    const snap = await handle.refresh().then(() => handle.current(), () => null);
+    if (!snap || snap.archivedAt) return res;
+
+    if (snap.status === "idle") {
+      const lastMessage = res.lastMessage?.trim() ? res.lastMessage : await readLatestAssistantMessage(handle);
+      return {
+        status: "idle",
+        final: snap,
+        error: null,
+        lastMessage: lastMessage ?? null,
+      };
+    }
+
+    const pendingCount = snap.pendingPermissions?.length ?? 0;
+    if (pendingCount > 0 && snap.status !== "running") {
+      // Blocked on a manual permission (for example, a read-only worker denied auto-write).
+      return res;
+    }
+  }
 }
 
 function isWriteRequest(request: { name: string; detail?: unknown }): boolean {
@@ -117,21 +345,16 @@ function patternOf(metadata: Record<string, unknown>): string {
 }
 
 function sanitizeNativeSteerText(text: string): string {
-  // Pi and OpenCode treat leading `/` inputs as extension/slash commands and reject mid-turn steer
-  // (falling back to turn replacement). Prefixing avoids accidental interrupt on slash-prefixed text.
   return text.trimStart().startsWith("/") ? `[Steer] ${text}` : text;
 }
 
 function workerConfigFor(role: ParallelRole): { provider: string; thinkingOptionId: string; modeId?: string } {
   if (role === "reviewer") {
-    // Heterogeneous cross-provider review on native Pi (supports native `steerActiveTurn`, modes: []).
     return { provider: "pi/google-ai-ultra/gemini-4-carbon", thinkingOptionId: "high" };
   }
   if (role === "research") {
-    // Qwen Code in read-only `plan` mode (auto-approved & hook-steered by `always-orchestrate`).
     return { provider: "qwen-code/qwen3.8-flash(openai)", thinkingOptionId: "low", modeId: "plan" };
   }
-  // Qwen Code in `default` mode: auto-approved in ~2ms AND mid-turn hook-steered via `agent.permission.before` by `always-orchestrate`.
   return { provider: "qwen-code/qwen3.8-flash(openai)", thinkingOptionId: "xhigh", modeId: "default" };
 }
 
@@ -169,6 +392,7 @@ function findImplementerFileConflict(tasks: readonly z.infer<typeof ParallelTask
 
 export default function contribute(server: PluginServerContext) {
   const inFlight = new Set<string>();
+  const titlingInFlight = new Set<string>();
   const workers = new Map<string, TrackedWorker>();
   const pendingSteers = new Map<string, SteerItem[]>();
   const steerListeners = new Map<string, Set<() => void>>();
@@ -237,7 +461,6 @@ export default function contribute(server: PluginServerContext) {
       await handle.send(sanitizeNativeSteerText(message), { activeTurnBehavior: "steer" });
       return { mode: "steered_natively" as const, pendingCount: 0 };
     }
-    // ACP fallback: ensure ACP auto_accept is off so the next tool call passes through `agent.permission.before` for mid-turn injection.
     await handle.setOptions({ auto_accept: false }).catch(() => undefined);
 
     const item: SteerItem = { id: randomUUID().slice(0, 8), message, createdAt: Date.now() };
@@ -274,7 +497,6 @@ export default function contribute(server: PluginServerContext) {
 
     if (mode === "queue" && snapshot.status === "running") {
       if (hasNativeSteer(snapshot.provider)) {
-        // Non-replacing native mid-turn steer (`sourceAgentId` + `"steer"` steers active turn or queues cleanly if turn just ended).
         await workerHandle.send(`[Lead Steering] ${message}`, {
           sourceAgentId: leadId,
           activeTurnBehavior: "steer",
@@ -310,6 +532,50 @@ export default function contribute(server: PluginServerContext) {
     }
     await paseo.agents.ref(workerId).archive().catch(() => undefined);
     return { ok: true };
+  });
+
+  server.handle(cleanFinishedWorkersRpc, async (_input, { paseo }) => {
+    const listed = await paseo.agents.list({ includeBackground: true, page: { limit: 200 } }).catch(() => null);
+    if (!listed) return { archivedCount: 0 };
+    let archivedCount = 0;
+    for (const entry of listed.entries) {
+      const snap = entry.agent;
+      if (!snap || snap.archivedAt) continue;
+      if (snap.status === "running") continue;
+      if (!isSubWorkerSnapshot(snap)) continue;
+      const ok = await paseo.agents
+        .ref(snap.id)
+        .archive()
+        .then(() => true, () => false);
+      if (ok) archivedCount += 1;
+    }
+    return { archivedCount };
+  });
+
+  server.handle(renameTruncatedAgentsRpc, async (_input, { paseo }) => {
+    const listed = await paseo.agents.list({ page: { limit: 200 } }).catch(() => null);
+    if (!listed) return { renamedCount: 0 };
+    let renamedCount = 0;
+    for (const entry of listed.entries) {
+      const snap = entry.agent;
+      if (!snap || snap.archivedAt) continue;
+      if (isSubWorkerSnapshot(snap)) continue;
+      if (!isRawOrTruncatedTitle(snap.title)) continue;
+
+      const handle = paseo.agents.ref(snap.id);
+      const page = await handle.timeline.refetch({ direction: "tail", limit: 2, wholeTurns: true }).catch(() => null);
+      const items = page?.entries.map(({ item }) => item) ?? [];
+      const firstUser = items.find((i): i is Extract<typeof i, { type: "user_message" }> => i.type === "user_message")?.text ?? snap.title ?? "";
+      const firstAssistant =
+        items.find((i): i is Extract<typeof i, { type: "assistant_message" }> => i.type === "assistant_message")?.text ?? "";
+      const nextTitle = deriveConciseTitle(firstUser, firstAssistant);
+      if (!nextTitle || nextTitle === (snap.title ?? "").trim()) continue;
+      if (await renameAgentViaCli(snap.id, nextTitle)) {
+        await handle.setMetadata({ [AUTO_TITLED_KEY]: nextTitle }).catch(() => undefined);
+        renamedCount += 1;
+      }
+    }
+    return { renamedCount };
   });
 
   server.handle(watchSteersSub, async ({ agentId }, { push, signal }) => {
@@ -350,16 +616,22 @@ export default function contribute(server: PluginServerContext) {
       title: `[auto-review] ${tracked.title}`,
       prompt: reviewPrompt,
       parent: tracked.leadId,
+      background: false,
       labels: { "orchestrator.role": "reviewer", "always-orchestrate.task": tracked.taskId },
       metadata: { [WORKER_KEY]: "reviewer", [AUTO_APPROVE_KEY]: true },
     });
-    const reviewResult = await reviewer.waitForFinish(REVIEW_TIMEOUT_MS);
-    const verdict =
-      reviewResult.status === "idle"
-        ? (reviewResult.lastMessage?.trim() || "(no review text)")
-        : `Review ended with status=${reviewResult.status}${reviewResult.error ? `: ${reviewResult.error}` : ""}`;
-    await reviewer.archive().catch(() => undefined);
-    return verdict.length > 2000 ? `${verdict.slice(0, 2000)}\n...(truncated)` : verdict;
+    try {
+      const reviewResult = await waitUntilTurnSettles(reviewer, REVIEW_TIMEOUT_MS);
+      const verdict =
+        reviewResult.status === "idle"
+          ? (reviewResult.lastMessage?.trim() || "(no review text)")
+          : `Review ended with status=${reviewResult.status}${reviewResult.error ? `: ${reviewResult.error}` : ""}`;
+      return verdict.length > 2000 ? `${verdict.slice(0, 2000)}\n...(truncated)` : verdict;
+    } finally {
+      if (!tracked.keepOpen) {
+        await reviewer.archive().catch(() => undefined);
+      }
+    }
   }
 
   function watchWorker(tracked: TrackedWorker, paseo: PaseoApi): void {
@@ -367,8 +639,7 @@ export default function contribute(server: PluginServerContext) {
     tracked.watching = true;
     const workerHandle = paseo.agents.ref(tracked.agentId);
     const leadHandle = paseo.agents.ref(tracked.leadId);
-    void workerHandle
-      .waitForFinish(WORKER_TIMEOUT_MS)
+    void waitUntilTurnSettles(workerHandle, WORKER_TIMEOUT_MS)
       .then(async (result) => {
         tracked.watching = false;
         if (tracked.state === "cancelled") return;
@@ -393,6 +664,9 @@ export default function contribute(server: PluginServerContext) {
         await leadHandle
           .send(report, { sourceAgentId: tracked.agentId, activeTurnBehavior: "queue" })
           .catch((error: unknown) => console.error(`always-orchestrate: failed to report worker ${tracked.agentId}`, error));
+        if (!tracked.keepOpen) {
+          await workerHandle.archive().catch(() => undefined);
+        }
       })
       .catch(async (error: unknown) => {
         tracked.watching = false;
@@ -406,6 +680,9 @@ export default function contribute(server: PluginServerContext) {
             activeTurnBehavior: "queue",
           })
           .catch(() => undefined);
+        if (!tracked.keepOpen) {
+          await workerHandle.archive().catch(() => undefined);
+        }
       });
   }
 
@@ -413,9 +690,9 @@ export default function contribute(server: PluginServerContext) {
     name: DISPATCH_PARALLEL_TOOL,
     title: "Dispatch parallel workers",
     description:
-      "Spawns 1-8 independent background workers concurrently in isolated contexts (implementer / reviewer / research) and returns immediately so the Lead stays idle for high-frequency user steering. Implementers run auto-review by default.",
+      "Spawns 1-8 independent background workers concurrently in isolated contexts (implementer / reviewer / research), auto-archives them on completion, and returns immediately so the Lead stays idle for high-frequency user steering.",
     input: DispatchParallelInputSchema,
-    async execute({ tasks, autoReview }, { agent, paseo }) {
+    async execute({ tasks, autoReview, keepOpen }, { agent, paseo }) {
       const conflict = findImplementerFileConflict(tasks);
       if (conflict) return { text: conflict, isError: true };
 
@@ -436,6 +713,7 @@ export default function contribute(server: PluginServerContext) {
             title: `[${task.role}] ${task.title}`,
             prompt: buildWorkerPrompt(task),
             parent: agent.id,
+            background: false,
             labels: { "orchestrator.role": task.role, "always-orchestrate.task": task.id },
             metadata: { [WORKER_KEY]: workerMeta, [AUTO_APPROVE_KEY]: true },
           });
@@ -449,6 +727,7 @@ export default function contribute(server: PluginServerContext) {
             role: task.role,
             files: task.files,
             autoReview,
+            keepOpen,
             startedAt: Date.now(),
             state: "running",
             watching: false,
@@ -463,7 +742,7 @@ export default function contribute(server: PluginServerContext) {
 
       const lines = spawned.map((item) => `- ${item.id} (${item.role}): ${item.title} -> agent ${item.agentId}`);
       return {
-        text: `Dispatched ${spawned.length} isolated-context parallel worker(s)${autoReview ? " (auto-review enabled for implementers)" : ""}. Results will arrive asynchronously in your queue as each finishes:\n${lines.join("\n")}`,
+        text: `Dispatched ${spawned.length} isolated-context parallel worker(s)${autoReview ? " (auto-review enabled for implementers)" : ""}${keepOpen ? " (visible during runtime, kept open on finish)" : " (visible during runtime, auto-archived on finish)"}. Results will arrive asynchronously in your queue as each finishes:\n${lines.join("\n")}`,
       };
     },
   });
@@ -564,8 +843,6 @@ export default function contribute(server: PluginServerContext) {
     if (leaveAlone(request.metadata)) return;
     const rawMode = request.config.modeId;
     const nativeSteer = hasNativeSteer(request.config.provider);
-    // For ACP providers, replace bypass modes (`full-access` / `yolo`) with `default` so tool calls remain hook-interceptable.
-    // Native steer providers (`opencode`, `pi`, `claude`, `codex`) steer directly via `steerActiveTurn` and keep their native modes.
     const modeId = !nativeSteer && typeof rawMode === "string" && BYPASS_HOOK_MODES.has(rawMode) ? "default" : rawMode;
     const providerOptions =
       !nativeSteer && request.config.providerOptions
@@ -601,7 +878,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-    // Drain any remaining steers on turn end (handles completed, failed, AND canceled so nothing ever gets stuck!).
+    // Drain any remaining steers on turn end.
     if (getSteers(agent.id).length > 0) {
       const steers = popAllSteers(agent.id);
       if (steers.length > 0) {
@@ -619,6 +896,41 @@ export default function contribute(server: PluginServerContext) {
 
     if (outcome.kind !== "completed" || agent.background) return;
     const metadata = metadataRecord(agent.metadata);
+
+    // Auto-title top-level Lead tabs once after the first completed turn when the tab still shows a raw/truncated prompt.
+    if (!metadata[AUTO_TITLED_KEY] && !isSubWorkerSnapshot(agent) && !titlingInFlight.has(agent.id)) {
+      titlingInFlight.add(agent.id);
+      void (async () => {
+        try {
+          const handle = paseo.agents.ref(agent.id);
+          await handle.refresh().catch(() => null);
+          const snap = handle.current();
+          if (!snap || snap.archivedAt || isSubWorkerSnapshot(snap)) return;
+          const page = await handle.timeline.refetch({ direction: "tail", limit: 1, wholeTurns: true }).catch(() => null);
+          const items = page?.entries.map(({ item }) => item) ?? [];
+          const userMsg =
+            items.find((i): i is Extract<typeof i, { type: "user_message" }> => i.type === "user_message")?.text?.trim() ?? "";
+          if (ORCHESTRATOR_PROMPT_PREFIXES.some((prefix) => userMsg.startsWith(prefix))) return;
+          if (!isRawOrTruncatedTitle(snap.title, userMsg)) {
+            await handle.setMetadata({ [AUTO_TITLED_KEY]: snap.title ?? true }).catch(() => undefined);
+            return;
+          }
+          const assistantMsg = items
+            .filter((i): i is Extract<typeof i, { type: "assistant_message" }> => i.type === "assistant_message")
+            .map((i) => i.text)
+            .join("\n");
+          const nextTitle = deriveConciseTitle(userMsg || snap.title || "", assistantMsg);
+          if (nextTitle && nextTitle !== (snap.title ?? "").trim()) {
+            if (await renameAgentViaCli(agent.id, nextTitle)) {
+              await handle.setMetadata({ [AUTO_TITLED_KEY]: nextTitle }).catch(() => undefined);
+            }
+          }
+        } finally {
+          titlingInFlight.delete(agent.id);
+        }
+      })();
+    }
+
     const team = metadata[TEAM_KEY];
     if (!team || typeof team !== "object" || Object.prototype.hasOwnProperty.call(metadata, WORKER_KEY)) return;
     if (patternOf(metadata) !== "delegate") return;
@@ -664,7 +976,6 @@ export default function contribute(server: PluginServerContext) {
 
   server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     if (request.kind !== "tool") return;
-    // Stage A (Global Live Mid-Turn Steer): intercept the very next tool call and inject the user's steering mid-turn!
     if (getSteers(agent.id).length > 0) {
       const steers = popAllSteers(agent.id);
       if (steers.length > 0) {

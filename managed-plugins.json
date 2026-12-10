@@ -1,0 +1,47 @@
+[
+  {
+    "id": "agent-observatory",
+    "source": "zhjiang22/agent-observatory",
+    "enabled": true
+  },
+  {
+    "id": "better-paseo",
+    "source": "roundreddot/better-paseo",
+    "enabled": true
+  },
+  {
+    "id": "follow-up",
+    "source": "tomgrin10/follow-up",
+    "enabled": true
+  },
+  {
+    "id": "orchestrator",
+    "source": "matteoeleouet/orchestrator",
+    "enabled": true
+  },
+  {
+    "id": "paseo-cafe",
+    "source": "paseo-cafe/cafe",
+    "enabled": true
+  },
+  {
+    "id": "paseo-safe-tabs",
+    "source": "jiagenli/safe-tabs",
+    "enabled": true
+  },
+  {
+    "id": "paseo-sidebar",
+    "source": "benthecarman/sidebar",
+    "enabled": true
+  },
+  {
+    "id": "send-to-paseo",
+    "source": "npm:send-to-paseo",
+    "enabled": true
+  },
+  {
+    "id": "tree-sidebar",
+    "source": "nightwatcher314/tree-sidebar",
+    "enabled": true
+  }
+]
