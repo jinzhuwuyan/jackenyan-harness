@@ -1,0 +1,31 @@
+# Dependencies & local runtimes
+**/node_modules/
+runtime/node24/
+
+# Environment variables & local secrets (Zero-Secret hygiene)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.secret*
+secrets.json
+secrets.*.json
+auth.json
+auth.*.json
+credentials*.json
+*credential*.json
+*token*.json
+config.local.json
+daemon-keypair*
+
+# Backups & logs
+*.bak*
+*.log
+npm-debug.log*
+
+# OS metadata
+.DS_Store
+Thumbs.db

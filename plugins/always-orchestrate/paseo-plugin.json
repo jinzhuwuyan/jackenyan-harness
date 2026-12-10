@@ -1,0 +1,8 @@
+{
+  "id": "always-orchestrate",
+  "name": "Always orchestrate",
+  "description": "Interactive Lead harness with non-blocking parallel worker dispatch (Qwen 3.8 Flash + Gemini 4 Carbon), ACP plan handoff, and per-chat auto-approve.",
+  "requirements": {
+    "paseo": ">=0.18.1"
+  }
+}

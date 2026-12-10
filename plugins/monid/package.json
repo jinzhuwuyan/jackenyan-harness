@@ -1,0 +1,17 @@
+{
+  "name": "monid",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.20.2",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.2.7",
+    "react": "^19.2.3",
+    "typescript": "^5.9.3",
+    "zod": "4.4.3"
+  }
+}

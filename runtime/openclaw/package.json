@@ -1,0 +1,9 @@
+{
+  "name": "paseo-harness-openclaw",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Paseo runtime wrapper for OpenClaw (Google AI Ultra pilot tool)",
+  "dependencies": {
+    "openclaw": "^2026.12.7"
+  }
+}

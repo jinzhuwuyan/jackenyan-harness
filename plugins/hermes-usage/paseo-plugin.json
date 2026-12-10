@@ -1,0 +1,8 @@
+{
+  "id": "hermes-usage",
+  "name": "Hermes & Google AI Ultra Usage",
+  "description": "Shows Hermes Google AI Ultra auth status, 30-day local token usage, and Hermes CLI rate-limit windows in Agent Usage",
+  "requirements": {
+    "paseo": ">=0.20.2"
+  }
+}

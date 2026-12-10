@@ -1,0 +1,14 @@
+{
+  "id": "monid",
+  "name": "Monid Social & Data API",
+  "description": "Free Social API (Reddit, TikTok, YouTube at $0.00) and 4,400+ Monid data endpoints bridged across all Paseo providers.",
+  "requirements": {
+    "paseo": ">=0.20.2"
+  },
+  "translations": {
+    "zh-CN": {
+      "name": "Monid 社媒与数据 API",
+      "description": "免费社媒 API（Reddit / TikTok / YouTube $0.00）及 4,400+ 数据端点，跨全部 Paseo Provider 自动桥接。"
+    }
+  }
+}

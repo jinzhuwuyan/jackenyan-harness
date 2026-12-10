@@ -1,0 +1,9 @@
+{
+  "name": "paseo-harness-opencode-cli",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Paseo runtime wrapper for the OpenCode v2 CLI (Google AI Ultra pilot tool). Kept separate from ~/.paseo/runtime/opencode which holds Paseo's own ACP runtime.",
+  "dependencies": {
+    "@opencode/cli": "^2.5.1"
+  }
+}

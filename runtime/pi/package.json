@@ -1,0 +1,9 @@
+{
+  "name": "paseo-harness-pi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Paseo runtime wrapper for the Pi coding agent (Google AI Ultra pilot tool)",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "^1.9.0"
+  }
+}

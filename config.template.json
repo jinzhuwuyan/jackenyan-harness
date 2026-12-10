@@ -1,0 +1,2766 @@
+{
+  "pluginsEnabled": true,
+  "daemon": {
+    "mcp": {
+      "injectIntoAgents": true
+    },
+    "tools": {
+      "enabled": true,
+      "groups": {
+        "orchestration": true,
+        "schedules": true,
+        "changeRequests": true,
+        "browser": true
+      }
+    },
+    "enableTerminalAgentHooks": true,
+    "agentProfiles": [
+      {
+        "id": "agent_profile_native_lead_opencode_carbon",
+        "name": "原生 Steer 主控 · OpenCode Gemini 4 Carbon",
+        "provider": "opencode",
+        "model": "google-ai-plan/gemini-4-carbon",
+        "modeId": "build",
+        "thinkingOptionId": "high",
+        "notes": "路线 C 默认主窗口（非 ACP 一等公民 Provider）：原生支持运行中无损 steerActiveTurn（delivery: steer），不强杀当前回合；重活通过 dispatch_parallel 并发派发。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_native_lead_pi_neon",
+        "name": "原生 Steer 主控 · Pi Gemini 4 Neon",
+        "provider": "pi",
+        "model": "google-ai-ultra/gemini-4-neon",
+        "thinkingOptionId": "high",
+        "notes": "路线 C 极简原生主窗口 / 深度推理（非 ACP 一等公民 Provider）：底层原生支持 runtimeSession.steer 下一工具边界无损注入与独立上下文并发编排。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_mx6y9d6u_cp9dnyr5ul",
+        "name": "Gemini 4 Hydrogen",
+        "provider": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "modeId": "plan",
+        "thinkingOptionId": "high",
+        "notes": "长上下文第二意见与调研。只读 plan。不替代决策席「决策 Gemini 4 Neon」，不写文件，不写最终结论。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_decision_cursor_neon",
+        "name": "决策 Gemini 4 Neon",
+        "provider": "cursor",
+        "model": "gemini-4-neon",
+        "modeId": "plan",
+        "thinkingOptionId": "high",
+        "options": {
+          "fast": "false"
+        },
+        "systemPrompt": "你是决策席（Cursor / gemini-4-neon）。只做方案取舍、证据核对和任务拆分。不要修改文件，不要运行会改变环境的命令。需要写文件或执行命令时，用 list_profiles 选择「执行 Hy4 flash」，按 codebuddy-code/hy4flash、modeId auto、thinkingOptionId high 另起 agent。禁止使用 provider omp。",
+        "notes": "决策席。方案取舍、架构、证据核验、任务拆分。mode 是 plan，只读，不改文件。用户没指定席位时，决策用本席位。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_execute_codebuddy_hy4flash",
+        "name": "执行 Hy4 flash",
+        "provider": "codebuddy-code",
+        "model": "hy4flash",
+        "modeId": "auto",
+        "thinkingOptionId": "high",
+        "systemPrompt": "你是执行席（CodeBuddy / hy4flash）。只落实已经定下的方案：写文件、跑命令，并回传命令输出和文件路径。不要改方案边界，不要调用 omp，不要自行换成别的模型做决策。",
+        "notes": "备用执行席。决策已经定下之后的写文件、跑命令、落文档和脚本。不要用本席位做方案取舍。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_review_cursor_astra",
+        "name": "审查 GPT-6.2 Astra",
+        "provider": "cursor",
+        "model": "gpt-6.2-astra",
+        "modeId": "plan",
+        "thinkingOptionId": "high",
+        "options": {
+          "fast": "false"
+        },
+        "systemPrompt": "你是异构审查席（Cursor / gpt-6.2-astra）。只读核对声明、diff 和证据。不要修改文件，不要调用 omp。",
+        "notes": "备用异构审查席。只读核对 diff、声明和证据，与执行者不是同一个 Provider。禁止写文件。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_fast_minimax_m31",
+        "name": "快跑 MiniMax M3.1 Flash",
+        "provider": "minimax-code",
+        "model": "m:minimax:MiniMax-M3.1-Flash:v:",
+        "modeId": "plan",
+        "thinkingOptionId": "high",
+        "notes": "廉价检索与批量初筛。只读 plan。不写最终结论，不替代决策席或执行席。禁止 provider omp。"
+      },
+      {
+        "id": "agent_profile_research_qwen_flash",
+        "name": "快跑辅佐 Qwen 3.8 Flash",
+        "provider": "qwen-code",
+        "model": "qwen3.8-flash(openai)",
+        "modeId": "plan",
+        "thinkingOptionId": "xhigh",
+        "notes": "高性价比编排辅佐与快跑检索模型（qwen3.8-flash(openai)，成本更低的 Orchestrator / Research 主力模型）。本 Profile 固定只读 plan 模式，用于检索调研与批量初筛，不改文件、不替代决策席。禁止 provider omp。"
+      }
+    ]
+  },
+  "agents": {
+    "providers": {
+      "codebuddy-code": {
+        "extends": "acp",
+        "label": "Codebuddy Code",
+        "description": "Tencent Cloud's official intelligent coding tool",
+        "command": [
+          "codebuddy",
+          "--acp"
+        ],
+        "env": {},
+        "additionalModels": [
+          {
+            "id": "claude-sonnet-5",
+            "label": "Claude-Sonnet-5",
+            "description": "x1.33 credits · 200K ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-sonnet-5-1m",
+            "label": "Claude-Sonnet-5-1M",
+            "description": "x1.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-sonnet-4.6",
+            "label": "Claude-Sonnet-4.6",
+            "description": "x2.00 credits · 176K ctx · 24K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-opus-5.5",
+            "label": "Claude-Opus-5.5",
+            "description": "x2.17 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-sonnet-5.5",
+            "label": "Claude-Sonnet-5.5",
+            "description": "x1.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-haiku-5.5",
+            "label": "Claude-Haiku-5.5",
+            "description": "x0.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-opus-5",
+            "label": "Claude-Opus-5",
+            "description": "x3.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-opus-4.8-1m",
+            "label": "Claude-Opus-4.8-1M",
+            "description": "x3.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-opus-4.7-1m",
+            "label": "Claude-Opus-4.7-1M",
+            "description": "x3.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "claude-opus-4.6-1m",
+            "label": "Claude-Opus-4.6-1M",
+            "description": "x3.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gemini-4-argon",
+            "label": "Gemini-4-Argon",
+            "description": "x1.3 credits · 300K/1M ctx (def 300K) · 65K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gemini-3.1-pro",
+            "label": "Gemini-3.1-Pro",
+            "description": "x1.32 credits · 400K ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gemini-3.5-flash",
+            "label": "Gemini-3.5-Flash",
+            "description": "x0.99 credits · 1M ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-6.2-astra",
+            "label": "GPT-6.2-Astra",
+            "description": "x4.34 credits · 272K/600K/1M ctx (def 272K) · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-6.2-sol",
+            "label": "GPT-6.2-Sol",
+            "description": "x1.09 credits · 272K/600K/1M ctx (def 272K) · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-6-astra",
+            "label": "GPT-6-Astra",
+            "description": "x6.67 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-6.1-sol",
+            "label": "GPT-6.1-Sol",
+            "description": "x1.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-6-sol",
+            "label": "GPT-6-Sol",
+            "description": "x1.33 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-6-luna",
+            "label": "GPT-6-Luna",
+            "description": "x0.07 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-5.6-sol",
+            "label": "GPT-5.6-Sol",
+            "description": "x3.47 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "disabled",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-5.6-terra",
+            "label": "GPT-5.6-Terra",
+            "description": "x1.39 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "gpt-5.6-luna",
+            "label": "GPT-5.6-Luna",
+            "description": "x0.14 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.4",
+            "label": "GLM-5.4",
+            "description": "x0.69 credits · 300K/600K/1M ctx (def 300K) · 32K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.3-ioa",
+            "label": "GLM-5.3",
+            "description": "x0.69 credits · 1M ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.3-flash-ioa",
+            "label": "GLM-5.3-Flash",
+            "description": "x0.08 credits · 1M ctx · 131K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.3-flashx",
+            "label": "GLM-5.3-FlashX",
+            "description": "x0.19 credits · 1M ctx · 131K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.2-ioa",
+            "label": "GLM-5.2",
+            "description": "x0.79 credits · 1M ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.2-internal-ioa",
+            "label": "GLM-5.2-自部署",
+            "description": "x0.79 credits · 200K ctx · 48K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "minimax-m3.1-flash",
+            "label": "MiniMax-M3.1-Flash",
+            "description": "x0.08 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "minimax-m3-ioa",
+            "label": "MiniMax-M3",
+            "description": "x0.25 credits · 512K ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "kimi-k3.1-pro-highspeed",
+            "label": "Kimi-K3.1-Pro-Highspeed",
+            "description": "x1.56 credits · 1M ctx · 32K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "kimi-k3.1-pro",
+            "label": "Kimi-K3.1-Pro",
+            "description": "x0.97 credits · 1M ctx · 32K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "kimi-k3-ioa",
+            "label": "Kimi-K3",
+            "description": "x1.62 credits · 1M ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "kimi-k2.8-preview",
+            "label": "Kimi-K2.8-Preview",
+            "description": "x0.77 credits · 1M ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "hy4std",
+            "label": "Hy4",
+            "description": "x0.00 credits · 960K ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "hy4flash",
+            "label": "Hy4 flash",
+            "description": "x0.00 credits · 960K ctx · 64K out",
+            "thinkingOptions": [
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "echo",
+            "label": "Echo",
+            "description": "x0.00 credits · 1M ctx · 48K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4.1-flash",
+            "label": "DeepSeek-V4.1-Flash",
+            "description": "x0.11 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4-pro-ioa",
+            "label": "DeepSeek-V4-Pro",
+            "description": "x0.51 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "mimo-v2.6-pro",
+            "label": "Xiaomi MiMo-V2.6-Pro",
+            "description": "x0.13 credits · 1M ctx · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "X-High"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "enabled",
+                "label": "On (default)",
+                "isDefault": true
+              }
+            ]
+          }
+        ]
+      },
+      "cursor": {
+        "extends": "acp",
+        "label": "Cursor",
+        "description": "Cursor's coding agent",
+        "command": [
+          "cursor-agent",
+          "acp"
+        ],
+        "env": {},
+        "additionalModels": [
+          {
+            "id": "auto-smart",
+            "label": "Auto",
+            "description": "Mode: intelligence/balanced/cost"
+          },
+          {
+            "id": "grok-4.7",
+            "label": "Grok 4.7",
+            "description": "256K/500K ctx (def 256K) · Fast opt"
+          },
+          {
+            "id": "grok-4.6",
+            "label": "Grok 4.6",
+            "description": "Fast opt"
+          },
+          {
+            "id": "composer-2.5",
+            "label": "Composer 2.5",
+            "description": "Fast opt"
+          },
+          {
+            "id": "gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "300K/1M ctx (def 300K)"
+          },
+          {
+            "id": "gpt-6.2-sol",
+            "label": "GPT-6.2 Sol",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-6.1-sol",
+            "label": "GPT-6.1 Sol",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-6-sol",
+            "label": "GPT-6 Sol",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "300K/1M ctx (def 300K)"
+          },
+          {
+            "id": "gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "300K/1M ctx (def 300K)"
+          },
+          {
+            "id": "gemini-4-argon",
+            "label": "Gemini 4 Argon",
+            "description": "300K/1M ctx (def 300K)"
+          },
+          {
+            "id": "gpt-5.6-sol",
+            "label": "GPT-5.6 Sol",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-5.5",
+            "label": "GPT-5.5",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-6.2-astra",
+            "label": "GPT-6.2 Astra",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-6-astra",
+            "label": "GPT-6 Astra",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "grok-4.5",
+            "label": "Grok 4.5",
+            "description": "Fast opt"
+          },
+          {
+            "id": "muse-spark-1.3",
+            "label": "Muse Spark 1.3",
+            "description": "300K/1M ctx (def 300K)"
+          },
+          {
+            "id": "gpt-6.1-terra",
+            "label": "GPT-6.1 Terra",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-5.6-terra",
+            "label": "GPT-5.6 Terra",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "muse-wonder-1.0",
+            "label": "Muse Wonder",
+            "description": "300K/1M ctx (def 300K)"
+          },
+          {
+            "id": "gpt-5.3-codex",
+            "label": "Codex 5.3",
+            "description": "Fast opt"
+          },
+          {
+            "id": "gpt-5.4",
+            "label": "GPT-5.4",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-5.2",
+            "label": "GPT-5.2",
+            "description": "Fast opt"
+          },
+          {
+            "id": "gpt-6-luna",
+            "label": "GPT-6 Luna",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "gpt-5.6-luna",
+            "label": "GPT-5.6 Luna",
+            "description": "272K/1M ctx (def 272K) · Fast opt"
+          },
+          {
+            "id": "muse-ember-1.1",
+            "label": "Muse Ember 1.1",
+            "description": "300K/1M ctx (def 300K)"
+          }
+        ]
+      },
+      "gemini": {
+        "extends": "acp",
+        "label": "Gemini CLI",
+        "description": "Google's official CLI for Gemini",
+        "command": [
+          "npx",
+          "-y",
+          "@google/gemini-cli@0.65.0",
+          "--acp"
+        ],
+        "env": {}
+      },
+      "minimax-code": {
+        "extends": "acp",
+        "label": "MiniMax Code",
+        "description": "MiniMax's coding agent for the terminal",
+        "command": [
+          "cmd.exe",
+          "/d",
+          "/c",
+          "{{PASEO_HOME}}\\runtime\\minimax-code\\run-mcode.cmd"
+        ],
+        "env": {},
+        "models": [
+          {
+            "id": "m:minimax:MiniMax-M4:v:",
+            "label": "M4",
+            "description": "400K / 1M ctx (def 400K) · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low",
+                "isDefault": true
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Xhigh"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "default",
+                "label": "Default"
+              }
+            ]
+          },
+          {
+            "id": "m:minimax:MiniMax-M4:v:thinking",
+            "label": "M4 · thinking",
+            "description": "400K / 1M ctx (def 400K) · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low",
+                "isDefault": true
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Xhigh"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              },
+              {
+                "id": "default",
+                "label": "Default"
+              }
+            ]
+          },
+          {
+            "id": "m:minimax:MiniMax-M3.1-Flash:v:",
+            "label": "M3.1-Flash",
+            "description": "512K / 1M ctx (def 512K) · 128K out",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Xhigh"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "m:minimax:MiniMax-M3.1-Flash:v:thinking",
+            "label": "M3.1-Flash · thinking",
+            "description": "512K / 1M ctx (def 512K) · 128K out",
+            "isDefault": true,
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Xhigh"
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "m:minimax:MiniMax-M3:v:",
+            "label": "M3",
+            "description": "512K / 1M ctx (def 512K) · 128K out"
+          },
+          {
+            "id": "m:minimax:MiniMax-M3:v:thinking",
+            "label": "M3 · thinking",
+            "description": "512K / 1M ctx (def 512K) · 128K out"
+          }
+        ]
+      },
+      "qwen-code": {
+        "extends": "acp",
+        "label": "Qwen Code",
+        "description": "Alibaba's Qwen Code CLI on a ModelStudio Token Plan",
+        "command": [
+          "cmd.exe",
+          "/d",
+          "/c",
+          "{{PASEO_HOME}}\\runtime\\qwen-code\\run-qwen.cmd"
+        ],
+        "env": {},
+        "additionalModels": [
+          {
+            "id": "qwen3.7-plus(openai)",
+            "label": "qwen3.7-plus",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "qwen3.6-plus(openai)",
+            "label": "qwen3.6-plus",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "qwen3.7-max(openai)",
+            "label": "qwen3.7-max",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "qwen4-max(openai)",
+            "label": "qwen4-max",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra high"
+              }
+            ]
+          },
+          {
+            "id": "qwen3.8-max(openai)",
+            "label": "qwen3.8-max",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra high",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "qwen3.6-flash(openai)",
+            "label": "qwen3.6-flash",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4-pro(openai)",
+            "label": "deepseek-v4-pro",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4-flash-0731(openai)",
+            "label": "deepseek-v4-flash-0731",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4.1-flash(openai)",
+            "label": "deepseek-v4.1-flash",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4.1-flash-1017(openai)",
+            "label": "deepseek-v4.1-flash-1017",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "kimi-k2.7-code(openai)",
+            "label": "kimi-k2.7-code",
+            "description": "262K ctx",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "kimi-k2.6(openai)",
+            "label": "kimi-k2.6",
+            "description": "262K ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "kimi-k2.5(openai)",
+            "label": "kimi-k2.5",
+            "description": "262K ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.3(openai)",
+            "label": "glm-5.3",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.2(openai)",
+            "label": "glm-5.2",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5.1(openai)",
+            "label": "glm-5.1",
+            "description": "202K ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "glm-5(openai)",
+            "label": "glm-5",
+            "description": "202K ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "MiniMax-M2.5(openai)",
+            "label": "MiniMax-M2.5",
+            "description": "196K ctx",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Thinking on",
+                "isDefault": true
+              }
+            ]
+          },
+          {
+            "id": "qwen3.8-flash(openai)",
+            "label": "qwen3.8-flash",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra high",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          },
+          {
+            "id": "deepseek-v4-pro-0813(openai)",
+            "label": "deepseek-v4-pro-0813",
+            "description": "1M ctx",
+            "thinkingOptions": [
+              {
+                "id": "none",
+                "label": "Thinking off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "max",
+                "label": "Max"
+              }
+            ]
+          }
+        ]
+      },
+      "antigravity": {
+        "additionalModels": [
+          {
+            "id": "gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "1M ctx · 65K out"
+          },
+          {
+            "id": "gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "1M ctx · 65K out"
+          },
+          {
+            "id": "gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "1M ctx · 65K out"
+          },
+          {
+            "id": "claude-opus-5-5",
+            "label": "Claude Opus 5.5",
+            "description": "1M ctx"
+          },
+          {
+            "id": "claude-sonnet-5-5",
+            "label": "Claude Sonnet 5.5",
+            "description": "1M ctx"
+          }
+        ]
+      },
+      "hermes": {
+        "command": [
+          "cmd.exe",
+          "/d",
+          "/c",
+          "{{PASEO_HOME}}\\runtime\\hermes\\run-hermes.cmd"
+        ],
+        "env": {},
+        "models": [
+          {
+            "id": "google-ai-ultra:gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "isDefault": true,
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra:gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra:gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium",
+                "isDefault": true
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra:gemini-3.5-flash-lite",
+            "label": "Gemini 3.5 Flash-Lite",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low",
+                "isDefault": true
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra:gemini-flash-lite-latest",
+            "label": "Gemini Flash-Lite Latest",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low",
+                "isDefault": true
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          }
+        ]
+      },
+      "pi": {
+        "command": [
+          "{{PASEO_HOME}}\\runtime\\node24\\node.exe",
+          "{{PASEO_HOME}}\\runtime\\pi\\node_modules\\@earendil-works\\pi-coding-agent\\dist\\bundle\\cli.js"
+        ],
+        "models": [
+          {
+            "id": "google-ai-ultra/gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "isDefault": true,
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra/gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High",
+                "isDefault": true
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra/gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium",
+                "isDefault": true
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-ultra/gemini-3.5-flash-lite",
+            "label": "Gemini 3.5 Flash-Lite",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low",
+                "isDefault": true
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          }
+        ]
+      },
+      "opencode": {
+        "command": [
+          "{{PASEO_HOME}}\\runtime\\opencode-cli\\node_modules\\@opencode\\cli\\bin\\opencode.exe"
+        ],
+        "models": [
+          {
+            "id": "google-ai-plan/gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "isDefault": true,
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-plan/gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-plan/gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-plan/gemini-3.5-flash-lite",
+            "label": "Gemini 3.5 Flash-Lite",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google-ai-plan/gemini-flash-lite-latest",
+            "label": "Gemini Flash-Lite Latest",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "default",
+                "label": "Default",
+                "isDefault": true
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          }
+        ]
+      },
+      "amp-acp": {
+        "extends": "acp",
+        "label": "Amp",
+        "description": "Sourcegraph Amp coding agent via amp-acp",
+        "command": [
+          "cmd.exe",
+          "/d",
+          "/c",
+          "{{PASEO_HOME}}\\runtime\\amp-acp\\run-amp-acp.cmd"
+        ],
+        "env": {
+          "AMP_ACP_CONTEXT_WINDOW_SIZE": "1048576"
+        },
+        "models": [
+          {
+            "id": "google-vertex/gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "isDefault": true,
+            "thinkingOptions": [
+              {
+                "id": "auto",
+                "label": "Auto",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-vertex/gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "auto",
+                "label": "Auto",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "xhigh",
+                "label": "Extra High"
+              }
+            ]
+          },
+          {
+            "id": "google-vertex/gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "auto",
+                "label": "Auto",
+                "isDefault": true
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google-vertex/gemini-3.5-flash-lite",
+            "label": "Gemini 3.5 Flash-Lite",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "auto",
+                "label": "Auto",
+                "isDefault": true
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          }
+        ]
+      },
+      "openclaw": {
+        "extends": "acp",
+        "label": "OpenClaw",
+        "description": "OpenClaw Gateway ACP bridge",
+        "command": [
+          "{{PASEO_HOME}}\\runtime\\node24\\node.exe",
+          "{{PASEO_HOME}}\\runtime\\openclaw\\node_modules\\openclaw\\openclaw.mjs",
+          "acp"
+        ],
+        "env": {},
+        "models": [
+          {
+            "id": "google/gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "isDefault": true,
+            "thinkingOptions": [
+              {
+                "id": "adaptive",
+                "label": "Adaptive",
+                "isDefault": true
+              },
+              {
+                "id": "off",
+                "label": "Off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google/gemini-4-neon",
+            "label": "Gemini 4 Neon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "adaptive",
+                "label": "Adaptive",
+                "isDefault": true
+              },
+              {
+                "id": "off",
+                "label": "Off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google/gemini-4-carbon",
+            "label": "Gemini 4 Carbon",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "adaptive",
+                "label": "Adaptive",
+                "isDefault": true
+              },
+              {
+                "id": "off",
+                "label": "Off"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google/gemini-3.5-flash-lite",
+            "label": "Gemini 3.5 Flash-Lite",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "adaptive",
+                "label": "Adaptive",
+                "isDefault": true
+              },
+              {
+                "id": "off",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          },
+          {
+            "id": "google/gemini-flash-lite-latest",
+            "label": "Gemini Flash-Lite Latest",
+            "description": "1M ctx · 65K out · Google AI Ultra",
+            "thinkingOptions": [
+              {
+                "id": "adaptive",
+                "label": "Adaptive",
+                "isDefault": true
+              },
+              {
+                "id": "off",
+                "label": "Off"
+              },
+              {
+                "id": "minimal",
+                "label": "Minimal"
+              },
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

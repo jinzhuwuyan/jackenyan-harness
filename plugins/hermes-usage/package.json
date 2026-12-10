@@ -1,0 +1,16 @@
+{
+  "name": "paseo-plugin-hermes-usage",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.server.json",
+    "test": "node --test test/usage.test.ts"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.20.2",
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "name": "paseo-harness-amp-acp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Paseo runtime wrapper for amp-acp (Amp CLI bridged to the Agent Client Protocol)",
+  "dependencies": {
+    "amp-acp": "^0.13.0"
+  }
+}
